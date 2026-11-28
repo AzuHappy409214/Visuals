@@ -29,26 +29,47 @@ end
 
 local currentTrail = nil
 local defaultClockTime = Lighting.ClockTime
+
+-- Bảng lưu trạng thái gốc để tắt shader không bị mất áo/skin
 local originalParts = setmetatable({}, { __mode = "k" })
+local originalShirts = setmetatable({}, { __mode = "k" })
+local originalDecals = setmetatable({}, { __mode = "k" })
 local activeHighlights = {}
 
--- ================= HAND SHADER (FIX CHO RIVALS & FPS) =================
+-- ================= HAND SHADER (FULL CÁNH TAY) =================
 
-local function applyShaderToPart(part)
-    if not part:IsA("BasePart") then return end
-    if part.Transparency >= 1 then return end
+local function applyShaderToObject(obj)
+    if obj:IsA("BasePart") then
+        if obj.Transparency >= 1 then return end
+        if not originalParts[obj] then
+            originalParts[obj] = {
+                Material = obj.Material,
+                Color = obj.Color
+            }
+        end
+        pcall(function()
+            obj.Material = Enum.Material.ForceField
+            obj.Color = getThemeColor()
+        end)
 
-    if not originalParts[part] then
-        originalParts[part] = {
-            Material = part.Material,
-            Color = part.Color
-        }
+    -- Ẩn áo trên Viewmodel/Tay để shader ăn full cánh tay
+    elseif obj:IsA("Shirt") then
+        if not originalShirts[obj] then
+            originalShirts[obj] = obj.ShirtTemplate
+        end
+        pcall(function() obj.ShirtTemplate = "" end)
+
+    -- Ẩn các lớp phủ decal/texture đè lên tay
+    elseif obj:IsA("Decal") or obj:IsA("Texture") then
+        if not originalDecals[obj] then
+            originalDecals[obj] = obj.Transparency
+        end
+        pcall(function() obj.Transparency = 1 end)
+
+    -- Xóa tạm SurfaceAppearance nếu tay dùng mesh PBR
+    elseif obj:IsA("SurfaceAppearance") then
+        pcall(function() obj:Destroy() end)
     end
-
-    pcall(function()
-        part.Material = Enum.Material.ForceField
-        part.Color = getThemeColor()
-    end)
 end
 
 local function applyHighlight(model)
@@ -58,8 +79,8 @@ local function applyHighlight(model)
         hl = Instance.new("Highlight")
         hl.Name = "VisualHandHL"
         hl.DepthMode = Enum.HighlightDepthMode.Occluded
-        hl.FillTransparency = 0.55
-        hl.OutlineTransparency = 0
+        hl.FillTransparency = 0.65
+        hl.OutlineTransparency = 0.1
         hl.Parent = model
         table.insert(activeHighlights, hl)
     end
@@ -84,14 +105,23 @@ local function restoreAllShaderParts()
             end)
         end
     end
+    for shirt, template in pairs(originalShirts) do
+        if shirt and shirt.Parent then
+            pcall(function() shirt.ShirtTemplate = template end)
+        end
+    end
+    for decal, trans in pairs(originalDecals) do
+        if decal and decal.Parent then
+            pcall(function() decal.Transparency = trans end)
+        end
+    end
 end
 
 local function scanContainer(container)
     if not container then return end
     for _, obj in ipairs(container:GetDescendants()) do
-        if obj:IsA("BasePart") then
-            applyShaderToPart(obj)
-        elseif obj:IsA("Model") and obj.Parent == container then
+        applyShaderToObject(obj)
+        if obj:IsA("Model") and obj.Parent == container then
             applyHighlight(obj)
         end
     end
@@ -103,35 +133,35 @@ local function updateHandShader()
         return
     end
 
-    -- 1. Quét trong Camera (nhiều game FPS dùng)
+    -- 1. Quét trong Camera
     scanContainer(Camera)
 
-    -- 2. Quét trong workspace.ViewModels (RIVALS dùng)
+    -- 2. Quét trong workspace.ViewModels (RIVALS)
     local vmFolder = workspace:FindFirstChild("ViewModels")
     if vmFolder then
         local fp = vmFolder:FindFirstChild("FirstPerson") or vmFolder
         scanContainer(fp)
     end
 
-    -- 3. Quét tay nhân vật nếu game dùng tay thật ở góc nhìn thứ nhất
+    -- 3. Quét tay nhân vật nếu game dùng tay thật
     if LocalPlayer.Character then
+        local shirt = LocalPlayer.Character:FindFirstChildOfClass("Shirt")
+        if shirt then applyShaderToObject(shirt) end
         for _, part in ipairs(LocalPlayer.Character:GetChildren()) do
             if part:IsA("BasePart") and (part.Name:find("Arm") or part.Name:find("Hand")) then
-                applyShaderToPart(part)
+                applyShaderToObject(part)
             end
         end
     end
 end
 
--- Tự động cập nhật mỗi khi đổi súng / spawn tay mới
 local function hookContainer(container)
     if not container then return end
     container.DescendantAdded:Connect(function(obj)
         if not Config.HandShader then return end
         task.defer(function()
-            if obj:IsA("BasePart") then
-                applyShaderToPart(obj)
-            elseif obj:IsA("Model") and obj.Parent == container then
+            applyShaderToObject(obj)
+            if obj:IsA("Model") and obj.Parent == container then
                 applyHighlight(obj)
             end
         end)
