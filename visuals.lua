@@ -29,37 +29,70 @@ end
 
 local currentTrail = nil
 local defaultClockTime = Lighting.ClockTime
-local originalParts = setmetatable({}, { __mode = "k" }) -- Lưu trạng thái gốc để tắt shader không bị lỗi
+local originalParts = setmetatable({}, { __mode = "k" })
+local activeHighlights = {}
 
--- ================= HAND SHADER =================
+-- ================= HAND SHADER (FIX CHO RIVALS & FPS) =================
 
 local function applyShaderToPart(part)
     if not part:IsA("BasePart") then return end
-    if part.Transparency >= 1 then return end -- Bỏ qua các khối tàng hình (hitbox/root)
+    if part.Transparency >= 1 then return end
 
     if not originalParts[part] then
         originalParts[part] = {
             Material = part.Material,
-            Color = part.Color,
-            TextureID = part:IsA("MeshPart") and part.TextureID or nil
+            Color = part.Color
         }
     end
 
-    part.Material = Enum.Material.ForceField
-    part.Color = getThemeColor()
-    if part:IsA("MeshPart") then
-        part.TextureID = "" -- Ẩn texture gốc để màu shader hiển thị đẹp nhất
+    pcall(function()
+        part.Material = Enum.Material.ForceField
+        part.Color = getThemeColor()
+    end)
+end
+
+local function applyHighlight(model)
+    if not model or not model:IsA("Model") then return end
+    local hl = model:FindFirstChild("VisualHandHL")
+    if not hl then
+        hl = Instance.new("Highlight")
+        hl.Name = "VisualHandHL"
+        hl.DepthMode = Enum.HighlightDepthMode.Occluded
+        hl.FillTransparency = 0.55
+        hl.OutlineTransparency = 0
+        hl.Parent = model
+        table.insert(activeHighlights, hl)
     end
+    hl.FillColor = getThemeColor()
+    hl.OutlineColor = getThemeColor()
+end
+
+local function clearHighlights()
+    for _, hl in ipairs(activeHighlights) do
+        if hl and hl.Parent then hl:Destroy() end
+    end
+    activeHighlights = {}
 end
 
 local function restoreAllShaderParts()
+    clearHighlights()
     for part, data in pairs(originalParts) do
         if part and part.Parent then
-            part.Material = data.Material
-            part.Color = data.Color
-            if part:IsA("MeshPart") and data.TextureID ~= nil then
-                part.TextureID = data.TextureID
-            end
+            pcall(function()
+                part.Material = data.Material
+                part.Color = data.Color
+            end)
+        end
+    end
+end
+
+local function scanContainer(container)
+    if not container then return end
+    for _, obj in ipairs(container:GetDescendants()) do
+        if obj:IsA("BasePart") then
+            applyShaderToPart(obj)
+        elseif obj:IsA("Model") and obj.Parent == container then
+            applyHighlight(obj)
         end
     end
 end
@@ -70,18 +103,47 @@ local function updateHandShader()
         return
     end
 
-    -- Quét toàn bộ tay & súng đang nằm trong Camera
-    for _, obj in ipairs(Camera:GetDescendants()) do
-        applyShaderToPart(obj)
+    -- 1. Quét trong Camera (nhiều game FPS dùng)
+    scanContainer(Camera)
+
+    -- 2. Quét trong workspace.ViewModels (RIVALS dùng)
+    local vmFolder = workspace:FindFirstChild("ViewModels")
+    if vmFolder then
+        local fp = vmFolder:FindFirstChild("FirstPerson") or vmFolder
+        scanContainer(fp)
+    end
+
+    -- 3. Quét tay nhân vật nếu game dùng tay thật ở góc nhìn thứ nhất
+    if LocalPlayer.Character then
+        for _, part in ipairs(LocalPlayer.Character:GetChildren()) do
+            if part:IsA("BasePart") and (part.Name:find("Arm") or part.Name:find("Hand")) then
+                applyShaderToPart(part)
+            end
+        end
     end
 end
 
--- Tự động phủ shader mỗi khi đổi súng hoặc spawn tay mới
-Camera.DescendantAdded:Connect(function(obj)
-    if Config.HandShader then
+-- Tự động cập nhật mỗi khi đổi súng / spawn tay mới
+local function hookContainer(container)
+    if not container then return end
+    container.DescendantAdded:Connect(function(obj)
+        if not Config.HandShader then return end
         task.defer(function()
-            applyShaderToPart(obj)
+            if obj:IsA("BasePart") then
+                applyShaderToPart(obj)
+            elseif obj:IsA("Model") and obj.Parent == container then
+                applyHighlight(obj)
+            end
         end)
+    end)
+end
+
+hookContainer(Camera)
+task.spawn(function()
+    local vm = workspace:WaitForChild("ViewModels", 10)
+    if vm then
+        hookContainer(vm)
+        updateHandShader()
     end
 end)
 
@@ -163,6 +225,7 @@ local function onCharacterAdded(character)
     local root = character:WaitForChild("HumanoidRootPart")
 
     updateTrail(character)
+    task.delay(0.5, updateHandShader)
 
     humanoid.Jumping:Connect(function(isActive)
         if isActive and Config.JumpCircle then
@@ -184,7 +247,6 @@ ScreenGui.ResetOnSpawn = false
 local ok = pcall(function() ScreenGui.Parent = game:GetService("CoreGui") end)
 if not ok then ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
 
--- Nút nổi mở/đóng Menu
 local ToggleBtn = Instance.new("TextButton")
 ToggleBtn.Name = "ToggleMenu"
 ToggleBtn.Size = UDim2.new(0, 48, 0, 48)
@@ -203,7 +265,6 @@ local btnStroke = Instance.new("UIStroke", ToggleBtn)
 btnStroke.Color = getThemeColor()
 btnStroke.Thickness = 2
 
--- Khung Menu chính (đã tăng chiều cao để chứa thêm nút Hand Shader)
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "MainFrame"
 MainFrame.Size = UDim2.new(0, 240, 0, 280)
@@ -276,7 +337,6 @@ createToggle("Sunset & Bloom", Config.CustomLighting, function(val)
     updateLighting()
 end)
 
--- Nút đổi màu chủ đạo (đổi luôn màu Hand Shader)
 local ThemeBtn = Instance.new("TextButton")
 ThemeBtn.Size = UDim2.new(1, 0, 0, 36)
 ThemeBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
