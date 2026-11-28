@@ -4,7 +4,7 @@ local Lighting = game:GetService("Lighting")
 local UserInputService = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
-local Camera = workspace.CurrentCamera
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
 -- Cấu hình mặc định
 local Config = {
@@ -12,6 +12,7 @@ local Config = {
     Trail = true,
     CustomLighting = false,
     HandShader = true,
+    ShaderStyle = "ForceField", -- "ForceField" hoặc "Neon"
     ThemeIndex = 1
 }
 
@@ -30,13 +31,11 @@ end
 local currentTrail = nil
 local defaultClockTime = Lighting.ClockTime
 
--- Bảng lưu trạng thái gốc để tắt shader không bị mất áo/skin
 local originalParts = setmetatable({}, { __mode = "k" })
 local originalShirts = setmetatable({}, { __mode = "k" })
 local originalDecals = setmetatable({}, { __mode = "k" })
-local activeHighlights = {}
 
--- ================= HAND SHADER (FULL CÁNH TAY) =================
+-- ================= HAND SHADER (QUÉT MỌI GAME FPS) =================
 
 local function applyShaderToObject(obj)
     if obj:IsA("BasePart") then
@@ -44,64 +43,45 @@ local function applyShaderToObject(obj)
         if not originalParts[obj] then
             originalParts[obj] = {
                 Material = obj.Material,
-                Color = obj.Color
+                Color = obj.Color,
+                Transparency = obj.Transparency
             }
         end
         pcall(function()
-            obj.Material = Enum.Material.ForceField
             obj.Color = getThemeColor()
+            if Config.ShaderStyle == "Neon" then
+                obj.Material = Enum.Material.Neon
+                obj.Transparency = 0.35
+            else
+                obj.Material = Enum.Material.ForceField
+                obj.Transparency = originalParts[obj].Transparency
+            end
         end)
 
-    -- Ẩn áo trên Viewmodel/Tay để shader ăn full cánh tay
     elseif obj:IsA("Shirt") then
         if not originalShirts[obj] then
             originalShirts[obj] = obj.ShirtTemplate
         end
         pcall(function() obj.ShirtTemplate = "" end)
 
-    -- Ẩn các lớp phủ decal/texture đè lên tay
     elseif obj:IsA("Decal") or obj:IsA("Texture") then
         if not originalDecals[obj] then
             originalDecals[obj] = obj.Transparency
         end
         pcall(function() obj.Transparency = 1 end)
 
-    -- Xóa tạm SurfaceAppearance nếu tay dùng mesh PBR
     elseif obj:IsA("SurfaceAppearance") then
         pcall(function() obj:Destroy() end)
     end
 end
 
-local function applyHighlight(model)
-    if not model or not model:IsA("Model") then return end
-    local hl = model:FindFirstChild("VisualHandHL")
-    if not hl then
-        hl = Instance.new("Highlight")
-        hl.Name = "VisualHandHL"
-        hl.DepthMode = Enum.HighlightDepthMode.Occluded
-        hl.FillTransparency = 0.65
-        hl.OutlineTransparency = 0.1
-        hl.Parent = model
-        table.insert(activeHighlights, hl)
-    end
-    hl.FillColor = getThemeColor()
-    hl.OutlineColor = getThemeColor()
-end
-
-local function clearHighlights()
-    for _, hl in ipairs(activeHighlights) do
-        if hl and hl.Parent then hl:Destroy() end
-    end
-    activeHighlights = {}
-end
-
 local function restoreAllShaderParts()
-    clearHighlights()
     for part, data in pairs(originalParts) do
         if part and part.Parent then
             pcall(function()
                 part.Material = data.Material
                 part.Color = data.Color
+                part.Transparency = data.Transparency
             end)
         end
     end
@@ -121,9 +101,6 @@ local function scanContainer(container)
     if not container then return end
     for _, obj in ipairs(container:GetDescendants()) do
         applyShaderToObject(obj)
-        if obj:IsA("Model") and obj.Parent == container then
-            applyHighlight(obj)
-        end
     end
 end
 
@@ -133,17 +110,27 @@ local function updateHandShader()
         return
     end
 
-    -- 1. Quét trong Camera
-    scanContainer(Camera)
-
-    -- 2. Quét trong workspace.ViewModels (RIVALS)
-    local vmFolder = workspace:FindFirstChild("ViewModels")
-    if vmFolder then
-        local fp = vmFolder:FindFirstChild("FirstPerson") or vmFolder
-        scanContainer(fp)
+    -- 1. Quét trong Camera hiện tại
+    if workspace.CurrentCamera then
+        scanContainer(workspace.CurrentCamera)
     end
 
-    -- 3. Quét tay nhân vật nếu game dùng tay thật
+    -- 2. Quét các thư mục ViewModel trong workspace
+    for _, child in ipairs(workspace:GetChildren()) do
+        local name = child.Name:lower()
+        if name:find("viewmodel") or name:find("arms") or name:find("firstperson") then
+            scanContainer(child)
+        end
+    end
+
+    -- 3. Quét ViewportFrame trong PlayerGui (nhiều game FPS dùng để chống xuyên tường)
+    for _, guiObj in ipairs(PlayerGui:GetDescendants()) do
+        if guiObj:IsA("ViewportFrame") then
+            scanContainer(guiObj)
+        end
+    end
+
+    -- 4. Quét tay nhân vật
     if LocalPlayer.Character then
         local shirt = LocalPlayer.Character:FindFirstChildOfClass("Shirt")
         if shirt then applyShaderToObject(shirt) end
@@ -155,25 +142,13 @@ local function updateHandShader()
     end
 end
 
-local function hookContainer(container)
-    if not container then return end
-    container.DescendantAdded:Connect(function(obj)
-        if not Config.HandShader then return end
-        task.defer(function()
-            applyShaderToObject(obj)
-            if obj:IsA("Model") and obj.Parent == container then
-                applyHighlight(obj)
-            end
-        end)
-    end)
-end
-
-hookContainer(Camera)
+-- Tự động giữ shader mỗi 0.5 giây khi đang bật (nhẹ, không lag)
 task.spawn(function()
-    local vm = workspace:WaitForChild("ViewModels", 10)
-    if vm then
-        hookContainer(vm)
-        updateHandShader()
+    while true do
+        task.wait(0.5)
+        if Config.HandShader then
+            updateHandShader()
+        end
     end
 end)
 
@@ -255,7 +230,6 @@ local function onCharacterAdded(character)
     local root = character:WaitForChild("HumanoidRootPart")
 
     updateTrail(character)
-    task.delay(0.5, updateHandShader)
 
     humanoid.Jumping:Connect(function(isActive)
         if isActive and Config.JumpCircle then
@@ -266,7 +240,6 @@ end
 
 if LocalPlayer.Character then onCharacterAdded(LocalPlayer.Character) end
 LocalPlayer.CharacterAdded:Connect(onCharacterAdded)
-updateHandShader()
 
 -- ================= GIAO DIỆN MENU =================
 
@@ -275,7 +248,7 @@ ScreenGui.Name = "VisualsClientUI"
 ScreenGui.ResetOnSpawn = false
 
 local ok = pcall(function() ScreenGui.Parent = game:GetService("CoreGui") end)
-if not ok then ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+if not ok then ScreenGui.Parent = PlayerGui end
 
 local ToggleBtn = Instance.new("TextButton")
 ToggleBtn.Name = "ToggleMenu"
@@ -297,8 +270,8 @@ btnStroke.Thickness = 2
 
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "MainFrame"
-MainFrame.Size = UDim2.new(0, 240, 0, 280)
-MainFrame.Position = UDim2.new(0.5, -120, 0.5, -140)
+MainFrame.Size = UDim2.new(0, 240, 0, 325)
+MainFrame.Position = UDim2.new(0.5, -120, 0.5, -162)
 MainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
 MainFrame.Visible = true
 MainFrame.Active = true
@@ -351,6 +324,23 @@ end
 createToggle("Hand Shader", Config.HandShader, function(val)
     Config.HandShader = val
     updateHandShader()
+end)
+
+-- Nút đổi kiểu Shader giữa ForceField (kính) và Neon (phát sáng)
+local StyleBtn = Instance.new("TextButton")
+StyleBtn.Size = UDim2.new(1, 0, 0, 36)
+StyleBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
+StyleBtn.Text = "Style: " .. Config.ShaderStyle
+StyleBtn.TextColor3 = Color3.fromRGB(240, 240, 240)
+StyleBtn.Font = Enum.Font.GothamSemibold
+StyleBtn.TextSize = 14
+StyleBtn.Parent = Container
+Instance.new("UICorner", StyleBtn).CornerRadius = UDim.new(0, 8)
+
+StyleBtn.MouseButton1Click:Connect(function()
+    Config.ShaderStyle = (Config.ShaderStyle == "ForceField") and "Neon" or "ForceField"
+    StyleBtn.Text = "Style: " .. Config.ShaderStyle
+    if Config.HandShader then updateHandShader() end
 end)
 
 createToggle("Jump Circle", Config.JumpCircle, function(val)
