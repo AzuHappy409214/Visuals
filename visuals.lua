@@ -4,12 +4,14 @@ local Lighting = game:GetService("Lighting")
 local UserInputService = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
 
 -- Cấu hình mặc định
 local Config = {
     JumpCircle = true,
     Trail = true,
     CustomLighting = false,
+    HandShader = true,
     ThemeIndex = 1
 }
 
@@ -25,11 +27,65 @@ local function getThemeColor()
     return Themes[Config.ThemeIndex].Color
 end
 
--- Lưu trữ đối tượng đang chạy để bật/tắt mượt
 local currentTrail = nil
 local defaultClockTime = Lighting.ClockTime
+local originalParts = setmetatable({}, { __mode = "k" }) -- Lưu trạng thái gốc để tắt shader không bị lỗi
 
--- ================= HIỆU ỨNG =================
+-- ================= HAND SHADER =================
+
+local function applyShaderToPart(part)
+    if not part:IsA("BasePart") then return end
+    if part.Transparency >= 1 then return end -- Bỏ qua các khối tàng hình (hitbox/root)
+
+    if not originalParts[part] then
+        originalParts[part] = {
+            Material = part.Material,
+            Color = part.Color,
+            TextureID = part:IsA("MeshPart") and part.TextureID or nil
+        }
+    end
+
+    part.Material = Enum.Material.ForceField
+    part.Color = getThemeColor()
+    if part:IsA("MeshPart") then
+        part.TextureID = "" -- Ẩn texture gốc để màu shader hiển thị đẹp nhất
+    end
+end
+
+local function restoreAllShaderParts()
+    for part, data in pairs(originalParts) do
+        if part and part.Parent then
+            part.Material = data.Material
+            part.Color = data.Color
+            if part:IsA("MeshPart") and data.TextureID ~= nil then
+                part.TextureID = data.TextureID
+            end
+        end
+    end
+end
+
+local function updateHandShader()
+    if not Config.HandShader then
+        restoreAllShaderParts()
+        return
+    end
+
+    -- Quét toàn bộ tay & súng đang nằm trong Camera
+    for _, obj in ipairs(Camera:GetDescendants()) do
+        applyShaderToPart(obj)
+    end
+end
+
+-- Tự động phủ shader mỗi khi đổi súng hoặc spawn tay mới
+Camera.DescendantAdded:Connect(function(obj)
+    if Config.HandShader then
+        task.defer(function()
+            applyShaderToPart(obj)
+        end)
+    end
+end)
+
+-- ================= CÁC HIỆU ỨNG KHÁC =================
 
 local function updateLighting()
     local bloom = Lighting:FindFirstChild("VisualBloom")
@@ -117,6 +173,7 @@ end
 
 if LocalPlayer.Character then onCharacterAdded(LocalPlayer.Character) end
 LocalPlayer.CharacterAdded:Connect(onCharacterAdded)
+updateHandShader()
 
 -- ================= GIAO DIỆN MENU =================
 
@@ -124,7 +181,6 @@ local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "VisualsClientUI"
 ScreenGui.ResetOnSpawn = false
 
--- Ưu tiên gắn vào CoreGui để không bị mất khi chết, nếu không được thì gắn vào PlayerGui
 local ok = pcall(function() ScreenGui.Parent = game:GetService("CoreGui") end)
 if not ok then ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
 
@@ -142,18 +198,16 @@ ToggleBtn.Active = true
 ToggleBtn.Draggable = true
 ToggleBtn.Parent = ScreenGui
 
-local btnCorner = Instance.new("UICorner", ToggleBtn)
-btnCorner.CornerRadius = UDim.new(1, 0)
-
+Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(1, 0)
 local btnStroke = Instance.new("UIStroke", ToggleBtn)
 btnStroke.Color = getThemeColor()
 btnStroke.Thickness = 2
 
--- Khung Menu chính
+-- Khung Menu chính (đã tăng chiều cao để chứa thêm nút Hand Shader)
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "MainFrame"
-MainFrame.Size = UDim2.new(0, 240, 0, 235)
-MainFrame.Position = UDim2.new(0.5, -120, 0.5, -117)
+MainFrame.Size = UDim2.new(0, 240, 0, 280)
+MainFrame.Position = UDim2.new(0.5, -120, 0.5, -140)
 MainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
 MainFrame.Visible = true
 MainFrame.Active = true
@@ -165,7 +219,6 @@ local frameStroke = Instance.new("UIStroke", MainFrame)
 frameStroke.Color = Color3.fromRGB(60, 60, 80)
 frameStroke.Thickness = 1.5
 
--- Tiêu đề
 local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 40)
 Title.BackgroundTransparency = 1
@@ -175,7 +228,6 @@ Title.Font = Enum.Font.GothamBold
 Title.TextSize = 16
 Title.Parent = MainFrame
 
--- Container chứa các nút
 local Container = Instance.new("Frame")
 Container.Size = UDim2.new(1, -20, 1, -50)
 Container.Position = UDim2.new(0, 10, 0, 45)
@@ -185,7 +237,6 @@ Container.Parent = MainFrame
 local Layout = Instance.new("UIListLayout", Container)
 Layout.Padding = UDim.new(0, 8)
 
--- Hàm tạo nút bật/tắt nhanh
 local function createToggle(text, defaultState, callback)
     local state = defaultState
     local btn = Instance.new("TextButton")
@@ -206,6 +257,11 @@ local function createToggle(text, defaultState, callback)
     end)
 end
 
+createToggle("Hand Shader", Config.HandShader, function(val)
+    Config.HandShader = val
+    updateHandShader()
+end)
+
 createToggle("Jump Circle", Config.JumpCircle, function(val)
     Config.JumpCircle = val
 end)
@@ -220,7 +276,7 @@ createToggle("Sunset & Bloom", Config.CustomLighting, function(val)
     updateLighting()
 end)
 
--- Nút đổi màu chủ đạo
+-- Nút đổi màu chủ đạo (đổi luôn màu Hand Shader)
 local ThemeBtn = Instance.new("TextButton")
 ThemeBtn.Size = UDim2.new(1, 0, 0, 36)
 ThemeBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
@@ -239,9 +295,9 @@ ThemeBtn.MouseButton1Click:Connect(function()
     ToggleBtn.TextColor3 = newColor
     btnStroke.Color = newColor
     updateTrail(LocalPlayer.Character)
+    if Config.HandShader then updateHandShader() end
 end)
 
--- Bấm nút tròn hoặc phím RightShift để ẩn/hiện menu
 ToggleBtn.MouseButton1Click:Connect(function()
     MainFrame.Visible = not MainFrame.Visible
 end)
